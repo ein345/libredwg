@@ -108,6 +108,8 @@ static int objfreespace_private (Bit_Chain *restrict dat,
  * Public function definitions
  */
 
+static void resolve_block_full_names (Dwg_Data *restrict dwg);
+
 /* With -v4 and higher: resolve all header handles, now that all objects are
    there. The header is decoded before the objects, so its handles could not
    be resolved when read. */
@@ -1026,8 +1028,66 @@ handles_section:
   LOG_TRACE ("num_object_refs: %lu\n", (unsigned long)dwg->num_object_refs);
   LOG_TRACE ("Resolving pointers from ObjectRef vector:\n");
   error |= resolve_objectref_vector (dat, dwg);
+  resolve_block_full_names (dwg);
   dwg_validate_entity_links (dwg);
   return error;
+}
+
+/* 有些 DWG 的 BLOCK_HEADER 只保存块名缩写，例如 *D。
+   解析完对象引用后，可从关联的 BLOCK 实体取得完整名称，例如 *D30。 */
+static void
+resolve_block_full_names (Dwg_Data *restrict dwg)
+{
+  BITCODE_BL i, fixed = 0;
+  if (dwg->header.from_version <= R_12)
+    return; /* R12 及更早版本沿用原块名。 */
+  for (i = 0; i < dwg->num_objects; i++)
+    {
+      Dwg_Object *obj = &dwg->object[i];
+      Dwg_Object_BLOCK_HEADER *_obj;
+      Dwg_Object *bo;
+      BITCODE_T full_name, newname = NULL;
+      char *bhname, *boname;
+      size_t len;
+      if (obj->fixedtype != DWG_TYPE_BLOCK_HEADER || !obj->tio.object)
+        continue;
+      _obj = obj->tio.object->tio.BLOCK_HEADER;
+      if (!_obj || !_obj->name || !_obj->block_entity)
+        continue;
+      bo = dwg_resolve_handle (dwg, _obj->block_entity->absolute_ref);
+      if (!bo || bo->fixedtype != DWG_TYPE_BLOCK || !bo->tio.entity
+          || !bo->tio.entity->tio.BLOCK)
+        continue;
+      full_name = bo->tio.entity->tio.BLOCK->name;
+      bhname = bit_T_to_utf8 (_obj->name);
+      boname = bit_T_to_utf8 (full_name);
+      if (bhname && boname)
+        {
+          len = strlen (bhname);
+          /* 块头名称可能是实体名的前缀，例如 *D 对应 *D30。
+             不含数字的匿名标记（例如 *U）也可能对应另一个完整名称。 */
+          if (len && strlen (boname) > len
+              && (!strncmp (bhname, boname, len)
+                  || (bhname[0] == '*'
+                      && strpbrk (bhname + 1, "0123456789") == NULL)))
+            {
+              newname = bit_dup_T (full_name);
+              if (newname)
+                LOG_TRACE ("BLOCK_HEADER %s => %s\n", bhname, boname);
+            }
+        }
+      bit_free_T_utf8 (bhname, _obj->name);
+      bit_free_T_utf8 (boname, full_name);
+      if (newname)
+        {
+          free (_obj->name);
+          _obj->name = newname;
+          fixed++;
+        }
+    }
+  if (fixed)
+    LOG_TRACE ("resolve_block_full_names: fixed %lu anonymous names\n",
+               (unsigned long)fixed);
 }
 
 static int
@@ -3958,6 +4018,7 @@ decode_R2004 (Bit_Chain *restrict dat, Dwg_Data *restrict dwg)
   LOG_TRACE ("num_object_refs: %lu\n", (unsigned long)dwg->num_object_refs);
   LOG_TRACE ("Resolving pointers from ObjectRef vector:\n");
   error |= resolve_objectref_vector (dat, dwg);
+  resolve_block_full_names (dwg);
   return error;
 }
 
@@ -3992,7 +4053,9 @@ decode_R2007 (Bit_Chain *restrict dat, Dwg_Data *restrict dwg)
     }
 
   LOG_TRACE ("Resolving pointers from ObjectRef vector:\n");
-  return error | resolve_objectref_vector (dat, dwg);
+  error |= resolve_objectref_vector (dat, dwg);
+  resolve_block_full_names (dwg);
+  return error;
 }
 
 /*--------------------------------------------------------------------------------

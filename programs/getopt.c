@@ -50,6 +50,9 @@ getopt (int nargc, char *const nargv[], const char *ostr)
 {
   static char *place = EMSG; /* option letter processing */
   const char *oli;           /* option letter list index */
+  /* 调用方将 optind 置零时，把下一项的索引恢复为 1。 */
+  if (optind < 1)
+    optind = 1;
 
   if (optreset || !*place)
     { /* update scanning pointer */
@@ -90,6 +93,14 @@ getopt (int nargc, char *const nargv[], const char *ostr)
     {             /* need an argument */
       if (*place) /* no white space */
         optarg = place;
+      else if (oli[1] == ':')
+        {
+          /* GNU 的双冒号表示可选参数。单独写 -v 时，下一项留给后续解析。 */
+          optarg = NULL;
+          place = EMSG;
+          ++optind;
+          return (optopt);
+        }
       else if (nargc <= ++optind)
         { /* no arg */
           place = EMSG;
